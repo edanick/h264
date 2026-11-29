@@ -1241,14 +1241,14 @@ class H264Decoder {
         if (flush) {
             this.pending = new int[0];
         } else {
-            int from = set.holdFrom();
-            if (from > 0 && from < this.pending.length) {
-                int[] rest = new int[this.pending.length - from];
+            int fromPos = set.holdFrom();
+            if (fromPos > 0 && fromPos < this.pending.length) {
+                int[] rest = new int[this.pending.length - fromPos];
                 for (int i = 0; i < rest.length; i++) {
-                    rest[i] = this.pending[from + i];
+                    rest[i] = this.pending[fromPos + i];
                 }
                 this.pending = rest;
-            } else if (from >= this.pending.length) {
+            } else if (fromPos >= this.pending.length) {
                 this.pending = new int[0];
             }
         }
@@ -1441,7 +1441,6 @@ class H264Decoder {
     }
 
     int decodeSlice(H264BitReader reader, H264SliceHeader head, int mbEnd, int[] curY, int[] curU, int[] curV, int curWidth, int curHeight, int curChromaWidth, int curChromaHeight) {
-        printline("DBG slice st=" + head.sliceType + " first=" + head.firstMb + " end=" + mbEnd + " ent=" + this.pps.entropyMode + " qp=" + head.qp + " wmb=" + this.sps.widthMbs + " hmu=" + this.sps.heightMapUnits + " fmo=" + this.sps.frameMbsOnly + " prof=" + this.sps.profileIdc + " lvl=" + this.sps.levelIdc);
         int st = head.sliceType;
         if (st == 1 || st == 3 || st == 4) {
             return 6;
@@ -1548,7 +1547,6 @@ class H264Decoder {
                 continue;
             }
             int mbTypeRaw = reader.ue();
-            printline("DBG mb=" + mb + " type=" + mbTypeRaw + " pos=" + reader.posBits() + " fail=" + reader.failed());
             if (reader.failed()) {
                 return 5;
             }

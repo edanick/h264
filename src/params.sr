@@ -545,8 +545,8 @@ H264SliceHeader h264ParseSliceHeader(H264BitReader reader, H264Sps sps, H264Pps 
     head.numRefL0 = pps.numRefIdxL0Minus1 + 1;
     head.numRefL1 = pps.numRefIdxL1Minus1 + 1;
     if (st == 0 || st == 1 || st == 3) {
-        int override = reader.bits(1);
-        if (override == 1) {
+        int overrideFlag = reader.bits(1);
+        if (overrideFlag == 1) {
             head.numRefL0 = reader.ue() + 1;
             if (st == 1) {
                 head.numRefL1 = reader.ue() + 1;
