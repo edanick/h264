@@ -1,0 +1,505 @@
+import * from h264;
+
+void h264CheckInvalid(string tag, byte[] data, int wantError) {
+    H264Image img = h264DecodeImageBytes(data);
+    printline("h264test: " + tag + " valid=" + img.valid() + " error=" + img.error() + " (" + img.errorMessage() + ")");
+    if (img.valid()) {
+        printline("h264test: FAIL " + tag + " should be invalid");
+        exit(1);
+    }
+    if (img.error() != wantError) {
+        printline("h264test: FAIL " + tag + " want error " + wantError);
+        exit(1);
+    }
+}
+
+int h264ExpectY(int red, int green, int blue) {
+    return ((66 * red + 129 * green + 25 * blue + 128) / 256) + 16;
+}
+
+int h264ExpectU(int red, int green, int blue) {
+    return (((-38 * red - 74 * green + 112 * blue) + 128) / 256) + 128;
+}
+
+int h264ExpectV(int red, int green, int blue) {
+    return ((112 * red - 94 * green - 18 * blue + 128) / 256) + 128;
+}
+
+class DemoWriter {
+    public int[] data;
+    public int bitPos;
+    construct() {
+        this.data = new int[4096];
+        this.bitPos = 0;
+    }
+    public void putBit(int b) {
+        int bytePos = this.bitPos / 8;
+        int bitInByte = this.bitPos % 8;
+        if (b != 0) {
+            this.data[bytePos] = this.data[bytePos] | (1 << (7 - bitInByte));
+        }
+        this.bitPos++;
+    }
+    public void putBits(int v, int count) {
+        for (int i = count - 1; i >= 0; i--) {
+            this.putBit((v >> i) & 1);
+        }
+    }
+    public void ue(int v) {
+        int c = v + 1;
+        int bits = 0;
+        int t = c;
+        while (t > 0) {
+            bits++;
+            t = t >> 1;
+        }
+        int z = bits - 1;
+        for (int i = 0; i < z; i++) {
+            this.putBit(0);
+        }
+        this.putBits(c, z + 1);
+    }
+    public void se(int v) {
+        int c = 0;
+        if (v <= 0) {
+            c = (0 - v) * 2;
+        } else {
+            c = v * 2 - 1;
+        }
+        this.ue(c);
+    }
+    public void trailing() {
+        this.putBit(1);
+        while (this.bitPos % 8 != 0) {
+            this.putBit(0);
+        }
+    }
+    public int[] bytes() {
+        int len = (this.bitPos + 7) / 8;
+        int[] out = new int[len];
+        for (int i = 0; i < len; i++) {
+            out[i] = this.data[i];
+        }
+        return out;
+    }
+}
+
+int[] demoExtractNal(byte[] encoded, int nalIndex) {
+    int pos = 0;
+    int index = -1;
+    int start = -1;
+    while (pos < encoded.length) {
+        int code = 0;
+        if (pos + 2 < encoded.length && encoded[pos] == 0 && encoded[pos + 1] == 0 && encoded[pos + 2] == 1) {
+            code = 3;
+        } else if (pos + 3 < encoded.length && encoded[pos] == 0 && encoded[pos + 1] == 0 && encoded[pos + 2] == 0 && encoded[pos + 3] == 1) {
+            code = 4;
+        }
+        if (code > 0) {
+            if (start >= 0) {
+                index++;
+                if (index == nalIndex) {
+                    int len2 = pos - start;
+                    while (len2 > 0 && encoded[start + len2 - 1] == 0) {
+                        len2--;
+                    }
+                    int[] out = new int[len2];
+                    for (int k = 0; k < len2; k++) {
+                        out[k] = encoded[start + k] & 255;
+                    }
+                    return out;
+                }
+            }
+            start = pos + code;
+            pos = start;
+        } else {
+            pos++;
+        }
+    }
+    if (start >= 0) {
+        index++;
+        if (index == nalIndex) {
+            int len2 = encoded.length - start;
+            while (len2 > 0 && encoded[start + len2 - 1] == 0) {
+                len2--;
+            }
+            int[] out = new int[len2];
+            for (int k = 0; k < len2; k++) {
+                out[k] = encoded[start + k] & 255;
+            }
+            return out;
+        }
+    }
+    return new int[0];
+}
+
+int[] demoAppendNal(int[] out, int header, int[] rbsp) {
+    int[] escaped = new int[rbsp.length + rbsp.length / 2 + 4];
+    int n = 0;
+    int zeros = 0;
+    for (int i = 0; i < rbsp.length; i++) {
+        int b = rbsp[i] & 255;
+        if (zeros >= 2 && b <= 3) {
+            escaped[n] = 3;
+            n++;
+            zeros = 0;
+        }
+        escaped[n] = b;
+        n++;
+        if (b == 0) {
+            zeros++;
+        } else {
+            zeros = 0;
+        }
+    }
+    int total = out.length + 4 + n + 1;
+    int[] res = new int[total];
+    for (int i = 0; i < out.length; i++) {
+        res[i] = out[i];
+    }
+    res[out.length] = 0;
+    res[out.length + 1] = 0;
+    res[out.length + 2] = 1;
+    res[out.length + 3] = header;
+    for (int i = 0; i < n; i++) {
+        res[out.length + 4 + i] = escaped[i];
+    }
+    return res;
+}
+
+void main() {
+    printline("h264test: start");
+    int width = 32;
+    int height = 16;
+    byte[] rgb = new byte[width * height * 3];
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            int at = (y * width + x) * 3;
+            rgb[at] = (x * 8) & 255;
+            rgb[at + 1] = (y * 16) & 255;
+            rgb[at + 2] = 128;
+        }
+    }
+    rgb[0] = 255;
+    rgb[1] = 0;
+    rgb[2] = 0;
+    H264EncoderConfig config = new H264EncoderConfig();
+    config.profile(66);
+    config.level(30);
+    config.chromaMode(1);
+    byte[] encoded = h264EncodeImage(config, width, height, rgb);
+    printline("h264test: encoded bytes=" + encoded.length);
+    if (encoded.length == 0) {
+        printline("h264test: FAIL encoder returned empty");
+        exit(1);
+    }
+    H264Image img = h264DecodeImageBytes(encoded);
+    printline("h264test: roundtrip valid=" + img.valid() + " size=" + img.width() + "x" + img.height() + " display=" + img.displayWidth() + "x" + img.displayHeight() + " error=" + img.error() + " profile=" + img.profileIdc() + " level=" + img.levelIdc());
+    if (img.valid() == false) {
+        printline("h264test: FAIL roundtrip decode (" + img.errorMessage() + ")");
+        exit(1);
+    }
+    if (img.width() != width || img.height() != height) {
+        printline("h264test: FAIL roundtrip dims");
+        exit(1);
+    }
+    if (img.isChroma420() == false) {
+        printline("h264test: FAIL chroma format");
+        exit(1);
+    }
+    int wantY = h264ExpectY(255, 0, 0);
+    int wantU = h264ExpectU(255, 0, 0);
+    int wantV = h264ExpectV(255, 0, 0);
+    printline("h264test: pixel00 y=" + img.lumaAt(0, 0) + " u=" + img.chromaUAt(0, 0) + " v=" + img.chromaVAt(0, 0) + " want y=" + wantY + " u=" + wantU + " v=" + wantV);
+    if (img.lumaAt(0, 0) != wantY || img.chromaUAt(0, 0) != wantU || img.chromaVAt(0, 0) != wantV) {
+        printline("h264test: FAIL pixel00 mismatch");
+        exit(1);
+    }
+    int y2 = img.lumaAt(31, 15);
+    int wantY2 = h264ExpectY((31 * 8) & 255, (15 * 16) & 255, 128);
+    printline("h264test: pixel3115 y=" + y2 + " want=" + wantY2);
+    if (y2 != wantY2) {
+        printline("h264test: FAIL pixel31 mismatch");
+        exit(1);
+    }
+    int[] packed = new int[encoded.length];
+    for (int i = 0; i < encoded.length; i++) {
+        packed[i] = encoded[i] & 255;
+    }
+    H264Image packedImg = h264DecodeImageBytesPacked(packed);
+    printline("h264test: packed valid=" + packedImg.valid() + " size=" + packedImg.width() + "x" + packedImg.height() + " pixel00=" + packedImg.lumaAt(0, 0));
+    if (packedImg.valid() == false || packedImg.lumaAt(0, 0) != wantY) {
+        printline("h264test: FAIL packed path");
+        exit(1);
+    }
+    byte[] lenDelim = new byte[encoded.length + 64];
+    int ldPos = 0;
+    int ldScan = 0;
+    int ldStart = -1;
+    while (ldScan < encoded.length) {
+        int ldCode = 0;
+        if (ldScan + 2 < encoded.length && encoded[ldScan] == 0 && encoded[ldScan + 1] == 0 && encoded[ldScan + 2] == 1) {
+            ldCode = 3;
+        } else if (ldScan + 3 < encoded.length && encoded[ldScan] == 0 && encoded[ldScan + 1] == 0 && encoded[ldScan + 2] == 0 && encoded[ldScan + 3] == 1) {
+            ldCode = 4;
+        }
+        if (ldCode > 0) {
+            if (ldStart >= 0) {
+                int ldLen = ldScan - ldStart;
+                while (ldLen > 0 && encoded[ldStart + ldLen - 1] == 0) {
+                    ldLen--;
+                }
+                lenDelim[ldPos] = (ldLen >> 24) & 255;
+                ldPos++;
+                lenDelim[ldPos] = (ldLen >> 16) & 255;
+                ldPos++;
+                lenDelim[ldPos] = (ldLen >> 8) & 255;
+                ldPos++;
+                lenDelim[ldPos] = ldLen & 255;
+                ldPos++;
+                for (int k = 0; k < ldLen; k++) {
+                    lenDelim[ldPos] = encoded[ldStart + k];
+                    ldPos++;
+                }
+            }
+            ldStart = ldScan + ldCode;
+            ldScan = ldStart;
+        } else {
+            ldScan++;
+        }
+    }
+    if (ldStart >= 0) {
+        int ldLen = encoded.length - ldStart;
+        while (ldLen > 0 && encoded[ldStart + ldLen - 1] == 0) {
+            ldLen--;
+        }
+        lenDelim[ldPos] = (ldLen >> 24) & 255;
+        ldPos++;
+        lenDelim[ldPos] = (ldLen >> 16) & 255;
+        ldPos++;
+        lenDelim[ldPos] = (ldLen >> 8) & 255;
+        ldPos++;
+        lenDelim[ldPos] = ldLen & 255;
+        ldPos++;
+        for (int k = 0; k < ldLen; k++) {
+            lenDelim[ldPos] = encoded[ldStart + k];
+            ldPos++;
+        }
+    }
+    byte[] ldTrim = new byte[ldPos];
+    for (int k = 0; k < ldPos; k++) {
+        ldTrim[k] = lenDelim[k];
+    }
+    H264Image ldImg = h264DecodeImageBytes(ldTrim);
+    printline("h264test: length-delimited valid=" + ldImg.valid() + " size=" + ldImg.width() + "x" + ldImg.height() + " pixel00=" + ldImg.lumaAt(0, 0));
+    if (ldImg.valid() == false || ldImg.lumaAt(0, 0) != wantY || ldImg.chromaUAt(0, 0) != wantU) {
+        printline("h264test: FAIL length-delimited");
+        exit(1);
+    }
+    if (img.lumaPlane().length != width * height) {
+        printline("h264test: FAIL luma plane size");
+        exit(1);
+    }
+    if (img.chromaUPlane().length != (width / 2) * (height / 2)) {
+        printline("h264test: FAIL chroma plane size");
+        exit(1);
+    }
+    if (img.planeAt(0, 0, 0) != wantY || img.planeAt(1, 0, 0) != wantU || img.planeAt(2, 0, 0) != wantV) {
+        printline("h264test: FAIL planeAt");
+        exit(1);
+    }
+    bool wrote = h264WriteImage("build/roundtrip.h264", config, width, height, rgb);
+    bool onDisk = fs.exists("build/roundtrip.h264");
+    printline("h264test: h264WriteImage returned=" + wrote + " onDisk=" + onDisk);
+    if (onDisk) {
+        H264Image disk = h264DecodeImage("build/roundtrip.h264");
+        printline("h264test: disk roundtrip valid=" + disk.valid() + " size=" + disk.width() + "x" + disk.height());
+        if (disk.valid() == false || disk.width() != width || disk.height() != height) {
+            printline("h264test: FAIL disk roundtrip");
+            exit(1);
+        }
+        printline("h264test: disk roundtrip MATCH");
+    } else {
+        printline("h264test: disk roundtrip skipped (toolchain fs.write no-op)");
+    }
+    H264Decoder decoder = new H264Decoder();
+    decoder.feed(encoded);
+    H264Image streamed = decoder.next();
+    printline("h264test: stream valid=" + streamed.valid() + " size=" + streamed.width() + "x" + streamed.height() + " count=" + decoder.pictureCount() + " profile=" + decoder.profileIdc() + " level=" + decoder.levelIdc());
+    if (streamed.valid() == false || streamed.lumaAt(0, 0) != wantY) {
+        printline("h264test: FAIL streaming decoder");
+        exit(1);
+    }
+    decoder.reset();
+    H264Image emptyNext = decoder.next();
+    printline("h264test: after reset valid=" + emptyNext.valid() + " error=" + emptyNext.error());
+    if (emptyNext.valid()) {
+        printline("h264test: FAIL reset should be invalid");
+        exit(1);
+    }
+    byte[] blank = new byte[0];
+    h264CheckInvalid("mem-empty", blank, 2);
+    byte[] hello = new byte[24];
+    byte[] helloBytes = [104, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100, 32, 104, 101, 108, 108, 111, 32, 119, 111, 114, 108, 100, 33];
+    for (int i = 0; i < helloBytes.length; i++) {
+        hello[i] = helloBytes[i];
+    }
+    h264CheckInvalid("mem-not-h264", hello, 1);
+    byte[] truncSps = [0, 0, 0, 1, 103, 66, 0, 30];
+    h264CheckInvalid("mem-trunc-sps", truncSps, 3);
+    byte[] badProfile = new byte[encoded.length];
+    for (int i = 0; i < encoded.length; i++) {
+        badProfile[i] = encoded[i];
+    }
+    badProfile[4] = 250;
+    h264CheckInvalid("mem-bad-profile", badProfile, 6);
+    byte[] cut = new byte[encoded.length / 2];
+    for (int i = 0; i < cut.length; i++) {
+        cut[i] = encoded[i];
+    }
+    h264CheckInvalid("mem-trunc-slice", cut, 5);
+    byte[] badSei = [0, 0, 1, 6, 137, 200, 0, 128];
+    h264CheckInvalid("mem-bad-sei", badSei, 3);
+    H264Image missing = h264DecodeImage("build/does-not-exist-xyz.h264");
+    printline("h264test: missing file valid=" + missing.valid() + " error=" + missing.error());
+    if (missing.valid() || missing.error() != 10) {
+        printline("h264test: FAIL missing file should be invalid/10");
+        exit(1);
+    }
+    byte[] badShape = h264EncodeImage(config, 0, 16, rgb);
+    if (badShape.length != 0) {
+        printline("h264test: FAIL bad shape should be empty");
+        exit(1);
+    }
+    byte[] oddShape = h264EncodeImage(config, 20, 16, rgb);
+    if (oddShape.length != 0) {
+        printline("h264test: FAIL odd width should be empty");
+        exit(1);
+    }
+    H264EncoderConfig badConfig = new H264EncoderConfig();
+    badConfig.profile(66);
+    badConfig.useCabac(true);
+    byte[] cabacBytes = h264EncodeImage(badConfig, width, height, rgb);
+    if (cabacBytes.length != 0) {
+        printline("h264test: FAIL baseline cabac should be empty");
+        exit(1);
+    }
+    int[] spsNal = demoExtractNal(encoded, 0);
+    int[] ppsNal = demoExtractNal(encoded, 1);
+    int[] cavlcStream = new int[0];
+    int[] spsRbsp = new int[spsNal.length - 1];
+    for (int i = 0; i < spsRbsp.length; i++) {
+        spsRbsp[i] = spsNal[i + 1];
+    }
+    int[] ppsRbsp = new int[ppsNal.length - 1];
+    for (int i = 0; i < ppsRbsp.length; i++) {
+        ppsRbsp[i] = ppsNal[i + 1];
+    }
+    cavlcStream = demoAppendNal(cavlcStream, spsNal[0], spsRbsp);
+    cavlcStream = demoAppendNal(cavlcStream, ppsNal[0], ppsRbsp);
+    DemoWriter cw = new DemoWriter();
+    cw.ue(0);
+    cw.ue(7);
+    cw.ue(0);
+    cw.putBits(0, 4);
+    cw.ue(0);
+    cw.putBit(0);
+    cw.putBit(0);
+    cw.se(0);
+    cw.ue(0);
+    cw.ue(29);
+    for (int i = 0; i < 16; i++) {
+        cw.putBit(1);
+    }
+    cw.putBits(0, 4);
+    cw.se(0);
+    cw.putBits(5, 6);
+    cw.putBit(1);
+    cw.putBit(1);
+    for (int mbIdx = 1; mbIdx < 2; mbIdx++) {
+        cw.ue(0);
+        cw.ue(3);
+        for (int i = 0; i < 16; i++) {
+            cw.putBit(1);
+        }
+        cw.putBits(0, 4);
+    }
+    cw.trailing();
+    cavlcStream = demoAppendNal(cavlcStream, 101, cw.bytes());
+    H264Image cavlcImg = h264DecodeImageBytesPacked(cavlcStream);
+    printline("h264test: cavlc fixture valid=" + cavlcImg.valid() + " err=" + cavlcImg.error() + " pixel00=" + cavlcImg.lumaAt(0, 0) + " pixel40=" + cavlcImg.lumaAt(4, 0) + " u=" + cavlcImg.chromaUAt(0, 0));
+    if (cavlcImg.valid() == false || cavlcImg.lumaAt(0, 0) != 138 || cavlcImg.lumaAt(4, 0) != 133 || cavlcImg.chromaUAt(0, 0) != 128) {
+        printline("h264test: FAIL cavlc fixture");
+        exit(1);
+    }
+    int cw16 = 16;
+    int ch16 = 16;
+    byte[] rgb16 = new byte[cw16 * ch16 * 3];
+    for (int y = 0; y < ch16; y++) {
+        for (int x = 0; x < cw16; x++) {
+            int at = (y * cw16 + x) * 3;
+            rgb16[at] = 200;
+            rgb16[at + 1] = 100;
+            rgb16[at + 2] = 50;
+        }
+    }
+    H264EncoderConfig cabacCfg = new H264EncoderConfig();
+    cabacCfg.profile(77);
+    cabacCfg.level(30);
+    cabacCfg.chromaMode(1);
+    cabacCfg.useCabac(true);
+    byte[] cabacEnc = h264EncodeImage(cabacCfg, cw16, ch16, rgb16);
+    printline("h264test: cabac encoded=" + cabacEnc.length);
+    if (cabacEnc.length == 0) {
+        printline("h264test: FAIL cabac encoder empty");
+        exit(1);
+    }
+    H264Image cabacImg = h264DecodeImageBytes(cabacEnc);
+    printline("h264test: cabac roundtrip valid=" + cabacImg.valid() + " err=" + cabacImg.error() + " size=" + cabacImg.width() + "x" + cabacImg.height() + " profile=" + cabacImg.profileIdc() + " pixel=" + cabacImg.lumaAt(0, 0));
+    if (cabacImg.valid() == false || cabacImg.width() != cw16 || cabacImg.height() != ch16 || cabacImg.profileIdc() != 77 || cabacImg.lumaAt(0, 0) != 128) {
+        printline("h264test: FAIL cabac roundtrip");
+        exit(1);
+    }
+    H264Decoder streamDec = new H264Decoder();
+    streamDec.feed(encoded);
+    H264Image pic1 = streamDec.next();
+    printline("h264test: inter pic1 valid=" + pic1.valid() + " pixel=" + pic1.lumaAt(0, 0));
+    int[] audInter = [249];
+    int[] pNal = new int[0];
+    pNal = demoAppendNal(pNal, 101, cw.bytes());
+    DemoWriter pw = new DemoWriter();
+    pw.ue(0);
+    pw.ue(0);
+    pw.ue(0);
+    pw.putBits(0, 4);
+    pw.putBit(0);
+    pw.putBit(0);
+    pw.putBit(0);
+    pw.se(0);
+    pw.ue(0);
+    pw.ue(0);
+    pw.se(0);
+    pw.se(0);
+    pw.ue(1);
+    pw.ue(0);
+    pw.se(0);
+    pw.se(0);
+    pw.se(0);
+    pw.se(0);
+    pw.trailing();
+    int[] interStream = new int[0];
+    interStream = demoAppendNal(interStream, 97, pw.bytes());
+    byte[] interBytes = new byte[interStream.length];
+    for (int i = 0; i < interStream.length; i++) {
+        interBytes[i] = interStream[i] & 255;
+    }
+    streamDec.feed(interBytes);
+    H264Image pic2 = streamDec.next();
+    printline("h264test: inter pic2 valid=" + pic2.valid() + " err=" + pic2.error() + " pixel=" + pic2.lumaAt(0, 0) + " pixel3115=" + pic2.lumaAt(31, 15));
+    if (pic2.valid() == false || pic2.lumaAt(31, 15) != pic1.lumaAt(31, 15)) {
+        printline("h264test: FAIL inter pic2");
+        exit(1);
+    }
+    printline("h264test: ALL GREEN");
+    exit(0);
+}

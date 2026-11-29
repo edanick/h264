@@ -1,0 +1,667 @@
+mod export h264;
+
+class H264Sps {
+    public bool ok;
+    public int failCode;
+    public int profileIdc;
+    public int levelIdc;
+    public int spsId;
+    public int chromaFormatIdc;
+    public int bitDepthLumaMinus8;
+    public int bitDepthChromaMinus8;
+    public int log2MaxFrameNumMinus4;
+    public int picOrderCntType;
+    public int maxNumRefFrames;
+    public int widthMbs;
+    public int heightMapUnits;
+    public int frameMbsOnly;
+    public int width;
+    public int height;
+    public int displayWidth;
+    public int displayHeight;
+    public int separateColourPlane;
+    public int vuiFullRange;
+    public int vuiPrimaries;
+    public int vuiTransfer;
+    public int vuiMatrix;
+    public int fps;
+
+    construct() {
+        this.ok = false;
+        this.failCode = 4;
+        this.profileIdc = 0;
+        this.levelIdc = 0;
+        this.spsId = 0;
+        this.chromaFormatIdc = 1;
+        this.bitDepthLumaMinus8 = 0;
+        this.bitDepthChromaMinus8 = 0;
+        this.log2MaxFrameNumMinus4 = 0;
+        this.picOrderCntType = 0;
+        this.maxNumRefFrames = 0;
+        this.widthMbs = 0;
+        this.heightMapUnits = 0;
+        this.frameMbsOnly = 1;
+        this.width = 0;
+        this.height = 0;
+        this.displayWidth = 0;
+        this.displayHeight = 0;
+        this.separateColourPlane = 0;
+        this.vuiFullRange = 0;
+        this.vuiPrimaries = 0;
+        this.vuiTransfer = 0;
+        this.vuiMatrix = 0;
+        this.fps = 0;
+    }
+}
+
+class H264Pps {
+    public bool ok;
+    public int failCode;
+    public int ppsId;
+    public int spsId;
+    public int entropyMode;
+    public int numSliceGroupsMinus1;
+    public int numRefIdxL0Minus1;
+    public int numRefIdxL1Minus1;
+    public int weightedPred;
+    public int weightedBiPredIdc;
+    public int picInitQpMinus26;
+    public int picInitQsMinus26;
+    public int chromaQpOffset;
+    public int deblockingControlPresent;
+    public int constrainedIntraPred;
+    public int redundantPicCntPresent;
+    public int transform8x8Mode;
+    public int picScalingMatrixPresent;
+    public int secondChromaQpOffset;
+
+    construct() {
+        this.ok = false;
+        this.failCode = 4;
+        this.ppsId = 0;
+        this.spsId = 0;
+        this.entropyMode = 0;
+        this.numSliceGroupsMinus1 = 0;
+        this.numRefIdxL0Minus1 = 0;
+        this.numRefIdxL1Minus1 = 0;
+        this.weightedPred = 0;
+        this.weightedBiPredIdc = 0;
+        this.picInitQpMinus26 = 0;
+        this.picInitQsMinus26 = 0;
+        this.chromaQpOffset = 0;
+        this.deblockingControlPresent = 0;
+        this.constrainedIntraPred = 0;
+        this.redundantPicCntPresent = 0;
+        this.transform8x8Mode = 0;
+        this.picScalingMatrixPresent = 0;
+        this.secondChromaQpOffset = 0;
+    }
+}
+
+class H264SliceHeader {
+    public bool ok;
+    public int failCode;
+    public int firstMb;
+    public int sliceType;
+    public int ppsId;
+    public int frameNum;
+    public int fieldPic;
+    public int idrPicId;
+    public int cabacInitIdc;
+    public int sliceQpDelta;
+    public int qp;
+    public int disableDeblock;
+    public int alphaOffset;
+    public int betaOffset;
+    public int numRefL0;
+    public int numRefL1;
+    public int log2L0;
+    public int log2L1;
+    public int[] wL0;
+    public int[] oL0;
+    public int[] wL1;
+    public int[] oL1;
+    public int directSpatial;
+    public int[] refMod;
+    public int weightedOn;
+
+    construct() {
+        this.ok = false;
+        this.failCode = 5;
+        this.firstMb = 0;
+        this.sliceType = 0;
+        this.ppsId = 0;
+        this.frameNum = 0;
+        this.fieldPic = 0;
+        this.idrPicId = 0;
+        this.cabacInitIdc = 0;
+        this.sliceQpDelta = 0;
+        this.qp = 26;
+        this.disableDeblock = 0;
+        this.alphaOffset = 0;
+        this.betaOffset = 0;
+        this.numRefL0 = 1;
+        this.numRefL1 = 1;
+        this.log2L0 = 5;
+        this.log2L1 = 5;
+        this.wL0 = new int[16];
+        this.oL0 = new int[16];
+        this.wL1 = new int[16];
+        this.oL1 = new int[16];
+        for (int i = 0; i < 16; i++) {
+            this.wL0[i] = 1;
+            this.oL0[i] = 0;
+            this.wL1[i] = 1;
+            this.oL1[i] = 0;
+        }
+        this.directSpatial = 1;
+        this.refMod = new int[32];
+        this.weightedOn = 0;
+    }
+}
+
+void h264SkipScalingList(H264BitReader reader, int size) {
+    int lastScale = 8;
+    int nextScale = 8;
+    for (int i = 0; i < size; i++) {
+        if (nextScale != 0) {
+            int delta = reader.se();
+            nextScale = (lastScale + delta + 256) % 256;
+        }
+        lastScale = nextScale;
+    }
+}
+
+void h264SkipHrd(H264BitReader reader) {
+    int cpbCount = reader.ue() + 1;
+    if (cpbCount < 1 || cpbCount > 32) {
+        return;
+    }
+    int bitRateScale = reader.bits(4);
+    int cpbSizeScale = reader.bits(4);
+    for (int i = 0; i < cpbCount; i++) {
+        int bitRate = reader.ue();
+        int cpbSize = reader.ue();
+        int cbr = reader.bits(1);
+    }
+    int delay = reader.bits(5);
+    for (int i = 0; i < cpbCount; i++) {
+        int off = reader.bits(5);
+    }
+    int p = bitRateScale;
+    int q = cpbSizeScale;
+    int r = delay;
+    int s = p + q + r;
+    int t = s;
+}
+
+H264Sps h264ParseSps(int[] rbsp) {
+    H264Sps sps = new H264Sps();
+    H264BitReader reader = new H264BitReader(rbsp);
+    if (rbsp.length == 0) {
+        sps.failCode = 3;
+        return sps;
+    }
+    sps.profileIdc = reader.bits(8);
+    if (reader.failed()) {
+        sps.failCode = 3;
+        return sps;
+    }
+    for (int i = 0; i < 6; i++) {
+        int f = reader.bits(1);
+    }
+    int reserved = reader.bits(2);
+    sps.levelIdc = reader.bits(8);
+    if (reader.failed()) {
+        sps.failCode = 3;
+        return sps;
+    }
+    if (sps.profileIdc > 244) {
+        sps.failCode = 6;
+        return sps;
+    }
+    if (sps.profileIdc == 0 || sps.profileIdc == 1) {
+        sps.failCode = 4;
+        return sps;
+    }
+    sps.spsId = reader.ue();
+    bool high = false;
+    if (sps.profileIdc == 100 || sps.profileIdc == 110 || sps.profileIdc == 122 || sps.profileIdc == 244 || sps.profileIdc == 44 || sps.profileIdc == 83 || sps.profileIdc == 86 || sps.profileIdc == 118 || sps.profileIdc == 128 || sps.profileIdc == 138 || sps.profileIdc == 139 || sps.profileIdc == 134 || sps.profileIdc == 135) {
+        high = true;
+    }
+    if (high) {
+        sps.chromaFormatIdc = reader.ue();
+        if (sps.chromaFormatIdc > 3) {
+            sps.failCode = 6;
+            return sps;
+        }
+        if (sps.chromaFormatIdc == 3) {
+            sps.separateColourPlane = reader.bits(1);
+        }
+        sps.bitDepthLumaMinus8 = reader.ue();
+        sps.bitDepthChromaMinus8 = reader.ue();
+        int qpprime = reader.bits(1);
+        int scalingPresent = reader.bits(1);
+        if (scalingPresent == 1) {
+            int lists = 8;
+            if (sps.chromaFormatIdc == 3) {
+                lists = 12;
+            }
+            for (int i = 0; i < lists; i++) {
+                int scalingFlag = reader.bits(1);
+                int listSize = 16;
+                if (i >= 6) {
+                    listSize = 64;
+                }
+                if (scalingFlag == 1) {
+                    h264SkipScalingList(reader, listSize);
+                }
+            }
+        }
+        if (sps.bitDepthLumaMinus8 > 6 || sps.bitDepthChromaMinus8 > 6) {
+            sps.failCode = 6;
+            return sps;
+        }
+    } else {
+        sps.chromaFormatIdc = 1;
+        sps.bitDepthLumaMinus8 = 0;
+        sps.bitDepthChromaMinus8 = 0;
+    }
+    sps.log2MaxFrameNumMinus4 = reader.ue();
+    if (sps.log2MaxFrameNumMinus4 > 12) {
+        sps.failCode = 4;
+        return sps;
+    }
+    sps.picOrderCntType = reader.ue();
+    if (sps.picOrderCntType == 0) {
+        int log2Poc = reader.ue();
+    } else if (sps.picOrderCntType == 1) {
+        int alwaysZero = reader.bits(1);
+        int offNonRef = reader.se();
+        int offTop = reader.se();
+        int cycle = reader.ue();
+        for (int i = 0; i < cycle; i++) {
+            int delta = reader.se();
+        }
+    } else if (sps.picOrderCntType != 2) {
+        sps.failCode = 4;
+        return sps;
+    }
+    sps.maxNumRefFrames = reader.ue();
+    int gaps = reader.bits(1);
+    sps.widthMbs = reader.ue() + 1;
+    sps.heightMapUnits = reader.ue() + 1;
+    sps.frameMbsOnly = reader.bits(1);
+    int mbAdaptive = 0;
+    if (sps.frameMbsOnly == 0) {
+        mbAdaptive = reader.bits(1);
+    }
+    int direct8x8 = reader.bits(1);
+    int cropping = reader.bits(1);
+    int cropLeft = 0;
+    int cropRight = 0;
+    int cropTop = 0;
+    int cropBottom = 0;
+    if (cropping == 1) {
+        cropLeft = reader.ue();
+        cropRight = reader.ue();
+        cropTop = reader.ue();
+        cropBottom = reader.ue();
+    }
+    int subW = 2;
+    int subH = 2;
+    if (sps.chromaFormatIdc == 0) {
+        subW = 1;
+        subH = 1;
+    } else if (sps.chromaFormatIdc == 2) {
+        subW = 2;
+        subH = 1;
+    } else if (sps.chromaFormatIdc == 3) {
+        subW = 1;
+        subH = 1;
+    }
+    int cropUnitX = subW;
+    int cropUnitY = subH * (2 - sps.frameMbsOnly);
+    int codedWidth = sps.widthMbs * 16;
+    int codedHeight = sps.heightMapUnits * 16 * (2 - sps.frameMbsOnly);
+    if (reader.failed()) {
+        sps.failCode = 3;
+        return sps;
+    }
+    if (codedWidth > 16384 || codedHeight > 16384) {
+        sps.failCode = 7;
+        return sps;
+    }
+    if (codedWidth * codedHeight > 268435456) {
+        sps.failCode = 7;
+        return sps;
+    }
+    sps.width = codedWidth;
+    sps.height = codedHeight;
+    int displayWidth = codedWidth - (cropLeft + cropRight) * cropUnitX;
+    int displayHeight = codedHeight - (cropTop + cropBottom) * cropUnitY;
+    if (displayWidth < 1 || displayHeight < 1) {
+        sps.failCode = 4;
+        return sps;
+    }
+    sps.displayWidth = displayWidth;
+    sps.displayHeight = displayHeight;
+    int vui = reader.bits(1);
+    if (vui == 1) {
+        int aspectPresent = reader.bits(1);
+        if (aspectPresent == 1) {
+            int aspectIdc = reader.bits(8);
+            if (aspectIdc == 255) {
+                int sarW = reader.ue();
+                int sarH = reader.ue();
+            }
+        }
+        int overscan = reader.bits(1);
+        if (overscan == 1) {
+            int oue = reader.ue();
+            int oue2 = reader.ue();
+        }
+        int sigPresent = reader.bits(1);
+        if (sigPresent == 1) {
+            sps.vuiFullRange = reader.bits(1);
+            int colourPresent = reader.bits(1);
+            if (colourPresent == 1) {
+                sps.vuiPrimaries = reader.bits(8);
+                sps.vuiTransfer = reader.bits(8);
+                sps.vuiMatrix = reader.bits(8);
+            }
+        }
+        int chromaLoc = reader.bits(1);
+        if (chromaLoc == 1) {
+            int top = reader.ue();
+            int bottom = reader.ue();
+        }
+        int timing = reader.bits(1);
+        if (timing == 1) {
+            int numUnits = reader.bits(32);
+            int timeScale = reader.bits(32);
+            int picStruct = reader.bits(1);
+            if (numUnits > 0 && timeScale > 0) {
+                sps.fps = (timeScale + numUnits / 2) / numUnits;
+            }
+        }
+        int nalHrd = reader.bits(1);
+        if (nalHrd == 1) {
+            h264SkipHrd(reader);
+        }
+        int vclHrd = reader.bits(1);
+        if (vclHrd == 1) {
+            h264SkipHrd(reader);
+        }
+        if (nalHrd == 1 || vclHrd == 1) {
+            int lowDelay = reader.bits(1);
+        }
+        int picStructVui = reader.bits(1);
+        int restrict = reader.bits(1);
+        if (restrict == 1) {
+            int tilesFixed = reader.bits(1);
+            int motion = reader.bits(1);
+            int extra = reader.bits(1);
+            int weightp = reader.bits(1);
+            int weightedb = reader.bits(1);
+            int picOrder = reader.bits(1);
+            int maxBytes = reader.ue();
+            int maxBits = reader.ue();
+            int maxMb = reader.ue();
+        }
+    }
+    if (reader.failed()) {
+        sps.failCode = 3;
+        return sps;
+    }
+    sps.ok = true;
+    sps.failCode = 0;
+    return sps;
+}
+
+H264Pps h264ParsePps(int[] rbsp, int profileIdc, int chromaFormat) {
+    H264Pps pps = new H264Pps();
+    H264BitReader reader = new H264BitReader(rbsp);
+    if (rbsp.length == 0) {
+        pps.failCode = 3;
+        return pps;
+    }
+    pps.ppsId = reader.ue();
+    pps.spsId = reader.ue();
+    pps.entropyMode = reader.bits(1);
+    int bottomFieldOrder = reader.bits(1);
+    pps.numSliceGroupsMinus1 = reader.ue();
+    if (pps.numSliceGroupsMinus1 > 6) {
+        pps.failCode = 4;
+        return pps;
+    }
+    if (pps.numSliceGroupsMinus1 > 0) {
+        int mapType = reader.ue();
+        if (mapType == 0) {
+            int count = reader.ue() + 1;
+            for (int i = 0; i < count; i++) {
+                int v = reader.ue();
+            }
+        } else if (mapType == 1) {
+            int bitsPerMb = reader.ue();
+        } else if (mapType == 2) {
+            int bitsPerSlice = reader.ue();
+        } else if (mapType == 3 || mapType == 4 || mapType == 5) {
+            int groups = reader.ue() + 1;
+            for (int i = 0; i < groups; i++) {
+                int v = reader.ue();
+            }
+        } else if (mapType == 6) {
+            int count = reader.ue() + 1;
+            for (int i = 0; i < count; i++) {
+                int v = reader.ue();
+            }
+        } else {
+            pps.failCode = 4;
+            return pps;
+        }
+    }
+    pps.numRefIdxL0Minus1 = reader.ue();
+    pps.numRefIdxL1Minus1 = reader.ue();
+    pps.weightedPred = reader.bits(1);
+    pps.weightedBiPredIdc = reader.bits(2);
+    pps.picInitQpMinus26 = reader.ue();
+    pps.picInitQsMinus26 = reader.ue();
+    pps.chromaQpOffset = reader.se();
+    pps.deblockingControlPresent = reader.bits(1);
+    pps.constrainedIntraPred = reader.bits(1);
+    pps.redundantPicCntPresent = reader.bits(1);
+    pps.transform8x8Mode = 0;
+    pps.picScalingMatrixPresent = 0;
+    pps.secondChromaQpOffset = 0;
+    if (profileIdc >= 100) {
+        pps.transform8x8Mode = reader.bits(1);
+        pps.picScalingMatrixPresent = reader.bits(1);
+        if (pps.picScalingMatrixPresent == 1) {
+            pps.failCode = 4;
+            return pps;
+        }
+        if (chromaFormat == 3) {
+            pps.secondChromaQpOffset = reader.se();
+        }
+    }
+    if (reader.failed()) { pps.failCode = 3; return pps; } pps.ok = true;
+    pps.failCode = 0;
+    return pps;
+}
+
+H264SliceHeader h264ParseSliceHeader(H264BitReader reader, H264Sps sps, H264Pps pps, int nalType) {
+    H264SliceHeader head = new H264SliceHeader();
+    head.firstMb = reader.ue();
+    head.sliceType = reader.ue();
+    head.ppsId = reader.ue();
+    int frameNumBits = sps.log2MaxFrameNumMinus4 + 4;
+    head.frameNum = reader.bits(frameNumBits);
+    if (reader.failed()) {
+        head.failCode = 3;
+        return head;
+    }
+    if (sps.frameMbsOnly == 0) {
+        head.fieldPic = reader.bits(1);
+        if (head.fieldPic == 1) {
+            int bottom = reader.bits(1);
+        }
+    }
+    bool idr = false;
+    if (nalType == 5) {
+        idr = true;
+        head.idrPicId = reader.ue();
+    }
+    int pocLsbBits = sps.log2MaxFrameNumMinus4 + 4;
+    if (sps.picOrderCntType == 0) {
+        int lsb = reader.bits(pocLsbBits);
+        if (head.fieldPic == 1) {
+            int delta = reader.se();
+        }
+    } else if (sps.picOrderCntType == 1) {
+        int deltaCycle = reader.bits(1);
+        if (deltaCycle == 0) {
+            int delta = reader.se();
+        }
+    }
+    if (pps.redundantPicCntPresent == 1) {
+        int redundant = reader.ue();
+    }
+    int st = head.sliceType;
+    if (st == 5) {
+        st = 0;
+    } else if (st == 6) {
+        st = 1;
+    } else if (st == 7) {
+        st = 2;
+    } else if (st == 8) {
+        st = 3;
+    } else if (st == 9) {
+        st = 4;
+    }
+    if (st == 1) {
+        head.directSpatial = reader.bits(1);
+    }
+    head.numRefL0 = pps.numRefIdxL0Minus1 + 1;
+    head.numRefL1 = pps.numRefIdxL1Minus1 + 1;
+    if (st == 0 || st == 1 || st == 3) {
+        int override = reader.bits(1);
+        if (override == 1) {
+            head.numRefL0 = reader.ue() + 1;
+            if (st == 1) {
+                head.numRefL1 = reader.ue() + 1;
+            }
+        }
+    }
+    if (st == 0 || st == 1) {
+        int modify = reader.bits(1);
+        if (modify == 1) {
+            int mi = 0;
+            while (reader.failed() == false) {
+                int mod = reader.ue();
+                if (mod == 3) {
+                    break;
+                }
+                int idx = reader.ue();
+                if (mi < 32) {
+                    head.refMod[mi] = mod * 100 + idx;
+                    mi++;
+                }
+                if (mi > 30) {
+                    break;
+                }
+            }
+        }
+    }
+    if (pps.weightedPred == 1 || pps.weightedBiPredIdc == 1) {
+        head.weightedOn = 1;
+        int l0Count = head.numRefL0;
+        int l1Count = 0;
+        if (pps.weightedBiPredIdc > 0 || st == 1) {
+            l1Count = head.numRefL1;
+        }
+        if (st == 1 && pps.weightedBiPredIdc == 2) {
+            head.log2L0 = reader.bits(3);
+            head.log2L1 = reader.bits(3);
+        } else if (st == 0 && pps.weightedPred == 1) {
+            head.log2L0 = reader.bits(3);
+        }
+        if (head.log2L0 < 0 || head.log2L0 > 7) {
+            head.log2L0 = 5;
+        }
+        if (head.log2L1 < 0 || head.log2L1 > 7) {
+            head.log2L1 = 5;
+        }
+        for (int i = 0; i < l0Count; i++) {
+            int w = reader.bits(1);
+            if (w == 1) {
+                int off = reader.se();
+                int scale = reader.se();
+                if (i < 16) {
+                    head.oL0[i] = off;
+                    head.wL0[i] = 1 << scale;
+                }
+            }
+        }
+        for (int i = 0; i < l1Count; i++) {
+            int w = reader.bits(1);
+            if (w == 1) {
+                int off = reader.se();
+                int scale = reader.se();
+                if (i < 16) {
+                    head.oL1[i] = off;
+                    head.wL1[i] = 1 << scale;
+                }
+            }
+        }
+    }
+    if (idr == false) {
+        int marking = reader.bits(1);
+        if (marking == 1) {
+            while (reader.failed() == false) {
+                int mmco = reader.ue();
+                if (mmco == 0) {
+                    break;
+                }
+                if (mmco == 1 || mmco == 3) {
+                    int diff = reader.ue();
+                } else if (mmco == 2 || mmco == 4 || mmco == 6) {
+                    int longNum = reader.ue();
+                } else if (mmco == 5) {
+                    int frameIdx = reader.ue();
+                } else {
+                    break;
+                }
+            }
+        }
+    } else {
+        int noOutput = reader.bits(1);
+        int longTerm = reader.bits(1);
+    }
+    if (pps.entropyMode == 1 && st != 2 && st != 4) {
+        head.cabacInitIdc = reader.ue();
+    }
+    head.sliceQpDelta = reader.se();
+    if (st == 3 || st == 4) {
+        int spSwitch = reader.bits(1);
+    }
+    if (pps.deblockingControlPresent == 1) {
+        head.disableDeblock = reader.bits(1);
+        if (head.disableDeblock == 0) {
+            head.alphaOffset = reader.se();
+            head.betaOffset = reader.se();
+        }
+    }
+    if (pps.numSliceGroupsMinus1 > 0) {
+        int cycle = reader.ue();
+    }
+    if (reader.failed()) {
+        head.failCode = 5;
+        return head;
+    }
+    head.qp = h264Clamp(pps.picInitQpMinus26 + 26 + head.sliceQpDelta, 0, 51);
+    head.sliceType = st;
+    head.ok = true;
+    head.failCode = 0;
+    return head;
+}

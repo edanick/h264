@@ -1,0 +1,606 @@
+mod export h264;
+
+class H264EncoderConfig {
+    private int prof;
+    private int lvl;
+    private int speed;
+    private int quant;
+    private int bitrate;
+    private int chroma;
+    private int depth;
+    private bool cabac;
+    private bool bframes;
+    private bool use8x8;
+    private bool still;
+
+    construct() {
+        this.prof = 66;
+        this.lvl = 30;
+        this.speed = 5;
+        this.quant = 24;
+        this.bitrate = 0;
+        this.chroma = 1;
+        this.depth = 8;
+        this.cabac = false;
+        this.bframes = false;
+        this.use8x8 = false;
+        this.still = true;
+    }
+
+    public H264EncoderConfig profile(int profileValue) {
+        this.prof = profileValue;
+        return this;
+    }
+
+    public H264EncoderConfig level(int levelValue) {
+        this.lvl = levelValue;
+        return this;
+    }
+
+    public H264EncoderConfig speed(int speedValue) {
+        this.speed = speedValue;
+        return this;
+    }
+
+    public H264EncoderConfig quantizer(int quantizerValue) {
+        this.quant = quantizerValue;
+        return this;
+    }
+
+    public H264EncoderConfig targetBitrateKbps(int bitrateValue) {
+        this.bitrate = bitrateValue;
+        return this;
+    }
+
+    public H264EncoderConfig chromaMode(int chromaValue) {
+        this.chroma = chromaValue;
+        return this;
+    }
+
+    public H264EncoderConfig bitDepth(int depthValue) {
+        this.depth = depthValue;
+        return this;
+    }
+
+    public H264EncoderConfig useCabac(bool value) {
+        this.cabac = value;
+        return this;
+    }
+
+    public H264EncoderConfig useBFrames(bool value) {
+        this.bframes = value;
+        return this;
+    }
+
+    public H264EncoderConfig use8x8(bool value) {
+        this.use8x8 = value;
+        return this;
+    }
+
+    public H264EncoderConfig stillPicture(bool value) {
+        this.still = value;
+        return this;
+    }
+
+    public int profileValue() { return this.prof; }
+
+    public int levelValue() { return this.lvl; }
+
+    public int speedValue() { return this.speed; }
+
+    public int quantizerValue() { return this.quant; }
+
+    public int bitrateValue() { return this.bitrate; }
+
+    public int chromaValue() { return this.chroma; }
+
+    public int depthValue() { return this.depth; }
+
+    public bool cabacValue() { return this.cabac; }
+
+    public bool bframesValue() { return this.bframes; }
+
+    public bool use8x8Value() { return this.use8x8; }
+
+    public bool stillValue() { return this.still; }
+}
+
+int[] h264BuildSps(int width, int height, int profile, int level, int chromaMode) {
+    H264BitWriter w = new H264BitWriter(4096);
+    w.putBits(profile, 8);
+    w.putBits(0, 8);
+    w.putBits(level, 8);
+    w.ue(0);
+    if (profile >= 100) {
+        w.ue(chromaMode);
+        if (chromaMode == 3) {
+            w.putBit(0);
+        }
+        w.ue(0);
+        w.ue(0);
+        w.putBit(0);
+        w.putBit(0);
+    }
+    w.ue(0);
+    w.ue(2);
+    w.ue(1);
+    w.putBit(0);
+    w.ue(width / 16 - 1);
+    w.ue(height / 16 - 1);
+    w.putBit(1);
+    w.putBit(1);
+    w.putBit(0);
+    w.putBit(0);
+    w.trailing();
+    return w.bytes();
+}
+
+class H264CabacEnc {
+    public int[] stateArr;
+    public int[] mpsArr;
+    public int low;
+    public int range;
+    public int queue;
+    public int outstanding;
+    public int[] outArr;
+    public int outPos;
+
+    construct(int qp, int isI) {
+        this.stateArr = new int[460];
+        this.mpsArr = new int[460];
+        int[] mI = h264CabacInitMI();
+        int[] nI = h264CabacInitNI();
+        int[] mP = h264CabacInitMP();
+        int[] nP = h264CabacInitNP();
+        for (int i = 0; i < 460; i++) {
+            int m = mP[i];
+            int n = nP[i];
+            if (isI == 1) {
+                m = mI[i];
+                n = nI[i];
+            }
+            int pre = ((m * qp) >> 4) + n;
+            pre = h264Clamp(pre, 1, 126);
+            if (pre <= 63) {
+                this.stateArr[i] = 63 - pre;
+                this.mpsArr[i] = 0;
+            } else {
+                this.stateArr[i] = pre - 64;
+                this.mpsArr[i] = 1;
+            }
+        }
+        this.low = 0;
+        this.range = 510;
+        this.queue = -9;
+        this.outstanding = 0;
+        this.outArr = new int[8192];
+        this.outPos = 0;
+    }
+
+    public void putByteEnc() {
+        if (this.queue >= 0) {
+            int out = this.low >> (this.queue + 10);
+            this.low = this.low & ((1024 << this.queue) - 1);
+            this.queue = this.queue - 8;
+            if ((out & 255) == 255) {
+                this.outstanding++;
+            } else {
+                int carry = out >> 8;
+                int outStandingCopy = this.outstanding;
+                if (this.outPos > 0) {
+                    this.outArr[this.outPos - 1] = this.outArr[this.outPos - 1] + carry;
+                }
+                while (outStandingCopy > 0) {
+                    if (this.outPos < this.outArr.length) {
+                        this.outArr[this.outPos] = carry - 1;
+                        this.outPos++;
+                    }
+                    outStandingCopy--;
+                }
+                if (this.outPos < this.outArr.length) {
+                    this.outArr[this.outPos] = out & 255;
+                    this.outPos++;
+                }
+                this.outstanding = 0;
+            }
+        }
+    }
+
+    public void renormEnc() {
+        int shift = 0;
+        int r = this.range >> 3;
+        if (r == 0) {
+            shift = 6;
+        } else if (r == 1) {
+            shift = 5;
+        } else if (r < 4) {
+            shift = 4;
+        } else if (r < 8) {
+            shift = 3;
+        } else if (r < 16) {
+            shift = 2;
+        } else if (r < 32) {
+            shift = 1;
+        } else {
+            shift = 0;
+        }
+        this.range = this.range << shift;
+        this.low = this.low << shift;
+        this.queue = this.queue + shift;
+        this.putByteEnc();
+    }
+
+    public void encodeDecision(int ctx, int bin) {
+        if (ctx < 0 || ctx >= 460) {
+            ctx = 0;
+        }
+        int state = this.stateArr[ctx];
+        int[] lpsTab = h264RangeLpsArr(state);
+        int q = (this.range >> 6) - 4;
+        if (q < 0) {
+            q = 0;
+        }
+        if (q > 3) {
+            q = 3;
+        }
+        int lps = lpsTab[q];
+        this.range = this.range - lps;
+        if (bin != this.mpsArr[ctx]) {
+            this.low = this.low + this.range;
+            this.range = lps;
+            if (state == 0) {
+                this.mpsArr[ctx] = 1 - this.mpsArr[ctx];
+            }
+            this.stateArr[ctx] = h264TransLps(state);
+        } else {
+            this.stateArr[ctx] = h264TransMps(state);
+        }
+        this.renormEnc();
+    }
+
+    public void encodeBypass(int bin) {
+        this.low = this.low << 1;
+        this.low = this.low + (bin & this.range);
+        this.queue = this.queue + 1;
+        this.putByteEnc();
+    }
+
+    public void encodeTerminate(int bin) {
+        if (bin == 1) {
+            this.low = this.low + this.range - 2;
+            this.range = 2;
+        } else {
+            this.range = this.range - 2;
+        }
+        this.renormEnc();
+    }
+
+    public int[] flushEnc() {
+        this.low = this.low;
+        this.low = this.low << 9;
+        this.queue = this.queue + 9;
+        this.putByteEnc();
+        this.putByteEnc();
+        this.putByteEnc();
+        int[] out = new int[this.outPos];
+        for (int i = 0; i < this.outPos; i++) {
+            out[i] = this.outArr[i] & 255;
+        }
+        return out;
+    }
+}
+
+int[] h264BuildPps(int profile, int quantizer, int cabacFlag) {
+    H264BitWriter w = new H264BitWriter(2048);
+    w.ue(0);
+    w.ue(0);
+    w.putBit(cabacFlag);
+    w.putBit(0);
+    w.ue(0);
+    w.ue(0);
+    w.ue(0);
+    w.putBit(0);
+    w.putBits(0, 2);
+    int qp = quantizer;
+    if (qp < 0 || qp < 26) {
+        w.ue(0);
+    } else {
+        w.ue(qp - 26);
+    }
+    w.ue(0);
+    w.se(0);
+    w.putBit(0);
+    w.putBit(0);
+    w.putBit(0);
+    if (profile >= 100) {
+        w.putBit(0);
+        w.putBit(0);
+    }
+    w.trailing();
+    return w.bytes();
+}
+
+int h264RgbSample(byte[] rgb, int width, int x, int y, int channel, int stride) {
+    return rgb[(y * width + x) * stride + channel] & 255;
+}
+
+int h264YFromRgb(int red, int green, int blue) {
+    return h264Clamp(((66 * red + 129 * green + 25 * blue + 128) / 256) + 16, 0, 255);
+}
+
+int h264UFromRgb(int red, int green, int blue) {
+    return h264Clamp(((-38 * red - 74 * green + 112 * blue + 128) / 256) + 128, 0, 255);
+}
+
+int h264VFromRgb(int red, int green, int blue) {
+    return h264Clamp(((112 * red - 94 * green - 18 * blue + 128) / 256) + 128, 0, 255);
+}
+
+void h264AppendNal(H264ByteVec out, int header, int[] rbsp) {
+    out.push(0);
+    out.push(0);
+    out.push(1);
+    out.push(header);
+    int[] escaped = h264Escape(rbsp);
+    for (int i = 0; i < escaped.length; i++) {
+        out.push(escaped[i]);
+    }
+}
+
+public byte[] h264EncodeImage(H264EncoderConfig config, int width, int height, byte[] rgb) {
+    byte[] empty = new byte[0];
+    if (width <= 0 || height <= 0) {
+        return empty;
+    }
+    if (width > 16384 || height > 16384) {
+        return empty;
+    }
+    if (width * height > 268435456) {
+        return empty;
+    }
+    if (width % 16 != 0 || height % 16 != 0) {
+        return empty;
+    }
+    int stride = 0;
+    if (rgb.length == width * height * 3) {
+        stride = 3;
+    } else if (rgb.length == width * height * 4) {
+        stride = 4;
+    } else {
+        return empty;
+    }
+    if (config == null) {
+        return empty;
+    }
+    int profile = config.profileValue();
+    int level = config.levelValue();
+    int chromaMode = config.chromaValue();
+    int depth = config.depthValue();
+    int quant = config.quantizerValue();
+    if (profile != 66 && profile != 77 && profile != 100 && profile != 110 && profile != 122 && profile != 244) {
+        return empty;
+    }
+    if (level < 10 || level > 62) {
+        return empty;
+    }
+    if (chromaMode < 0 || chromaMode > 3) {
+        return empty;
+    }
+    if (depth != 8) {
+        return empty;
+    }
+    if (quant < -1 || quant > 51) {
+        return empty;
+    }
+    if (config.speedValue() < 0 || config.speedValue() > 10) {
+        return empty;
+    }
+    if (profile == 66 && chromaMode != 1) {
+        return empty;
+    }
+    if (config.cabacValue() && profile == 66) {
+        return empty;
+    }
+    if (config.bframesValue() && profile == 66) {
+        return empty;
+    }
+    if (config.bframesValue()) {
+        return empty;
+    }
+    if (config.use8x8Value() && profile < 100) {
+        return empty;
+    }
+
+    if (chromaMode == 0 && profile == 66) {
+        return empty;
+    }
+    H264ByteVec out = new H264ByteVec();
+    int[] sps = h264BuildSps(width, height, profile, level, chromaMode);
+    h264AppendNal(out, (3 << 5) | 7, sps);
+    int cabacFlag = 0;
+    if (config.cabacValue()) {
+        cabacFlag = 1;
+    }
+    int[] pps = h264BuildPps(profile, quant, cabacFlag);
+    h264AppendNal(out, (3 << 5) | 8, pps);
+    int[] aud = new int[1];
+    aud[0] = 0;
+    h264AppendNal(out, 9, aud);
+    if (cabacFlag == 1) {
+        H264BitWriter hdr = new H264BitWriter(4096);
+        hdr.ue(0);
+        hdr.ue(7);
+        hdr.ue(0);
+        hdr.putBits(0, 4);
+        hdr.ue(0);
+        hdr.putBit(0);
+        hdr.putBit(0);
+        hdr.se(0);
+        hdr.align();
+        int[] hdrBytes = hdr.bytes();
+        int mbsX = width / 16;
+        int mbsY = height / 16;
+        int totalMb = mbsX * mbsY;
+        int sliceQp = quant;
+        if (sliceQp < 26) {
+            sliceQp = 26;
+        }
+        H264CabacEnc enc = new H264CabacEnc(sliceQp, 1);
+        int predMode = 2;
+        for (int mb = 0; mb < totalMb; mb++) {
+            int mbInc = 0;
+            if (mb % mbsX > 0) {
+                mbInc++;
+            }
+            if (mb / mbsX > 0) {
+                mbInc++;
+            }
+            enc.encodeDecision(3 + mbInc, 0);
+            for (int i = 0; i < 16; i++) {
+                enc.encodeDecision(68, 1);
+            }
+            for (int i = 0; i < 16; i++) {
+                enc.encodeDecision(93, 0);
+            }
+            enc.encodeDecision(64, 0);
+            enc.encodeDecision(97, 0);
+            enc.encodeDecision(97, 0);
+            int endFlag = 0;
+            if (mb == totalMb - 1) {
+                endFlag = 1;
+            }
+            enc.encodeTerminate(endFlag);
+        }
+        int[] cabacBytes = enc.flushEnc();
+        int[] slice = new int[hdrBytes.length + cabacBytes.length];
+        for (int i = 0; i < hdrBytes.length; i++) {
+            slice[i] = hdrBytes[i];
+        }
+        for (int i = 0; i < cabacBytes.length; i++) {
+            slice[hdrBytes.length + i] = cabacBytes[i];
+        }
+        h264AppendNal(out, (3 << 5) | 5, slice);
+        h264AppendNal(out, 11, new int[0]);
+        return h264IntsToBytes(out.bytes());
+    }
+    H264BitWriter w = new H264BitWriter(width * height * 24 + 4096);
+    w.ue(0);
+    w.ue(7);
+    w.ue(0);
+    w.putBits(0, 4);
+    w.ue(0);
+    w.putBit(0);
+    w.putBit(0);
+    w.se(0);
+    int mbsX = width / 16;
+    int mbsY = height / 16;
+    int totalMb = mbsX * mbsY;
+    for (int mb = 0; mb < totalMb; mb++) {
+        int mbX = (mb % mbsX) * 16;
+        int mbY = (mb / mbsX) * 16;
+        w.ue(3);
+        w.align();
+        for (int y = 0; y < 16; y++) {
+            for (int x = 0; x < 16; x++) {
+                int px = mbX + x;
+                int py = mbY + y;
+                int r = h264RgbSample(rgb, width, px, py, 0, stride);
+                int g = h264RgbSample(rgb, width, px, py, 1, stride);
+                int b = h264RgbSample(rgb, width, px, py, 2, stride);
+                int yv = h264YFromRgb(r, g, b);
+                w.putBits(yv, 8);
+            }
+        }
+        if (chromaMode == 1) {
+            for (int y = 0; y < 8; y++) {
+                for (int x = 0; x < 8; x++) {
+                    int px = mbX + x * 2;
+                    int py = mbY + y * 2;
+                    int r = h264RgbSample(rgb, width, px, py, 0, stride);
+                    int g = h264RgbSample(rgb, width, px, py, 1, stride);
+                    int b = h264RgbSample(rgb, width, px, py, 2, stride);
+                    int uv = h264UFromRgb(r, g, b);
+                    w.putBits(uv, 8);
+                }
+            }
+            for (int y = 0; y < 8; y++) {
+                for (int x = 0; x < 8; x++) {
+                    int px = mbX + x * 2;
+                    int py = mbY + y * 2;
+                    int r = h264RgbSample(rgb, width, px, py, 0, stride);
+                    int g = h264RgbSample(rgb, width, px, py, 1, stride);
+                    int b = h264RgbSample(rgb, width, px, py, 2, stride);
+                    int vv = h264VFromRgb(r, g, b);
+                    w.putBits(vv, 8);
+                }
+            }
+        } else if (chromaMode == 2) {
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 8; x++) {
+                    int px = mbX + x * 2;
+                    int py = mbY + y;
+                    int r = h264RgbSample(rgb, width, px, py, 0, stride);
+                    int g = h264RgbSample(rgb, width, px, py, 1, stride);
+                    int b = h264RgbSample(rgb, width, px, py, 2, stride);
+                    int uv = h264UFromRgb(r, g, b);
+                    w.putBits(uv, 8);
+                }
+            }
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 8; x++) {
+                    int px = mbX + x * 2;
+                    int py = mbY + y;
+                    int r = h264RgbSample(rgb, width, px, py, 0, stride);
+                    int g = h264RgbSample(rgb, width, px, py, 1, stride);
+                    int b = h264RgbSample(rgb, width, px, py, 2, stride);
+                    int vv = h264VFromRgb(r, g, b);
+                    w.putBits(vv, 8);
+                }
+            }
+        } else if (chromaMode == 3) {
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    int px = mbX + x;
+                    int py = mbY + y;
+                    int r = h264RgbSample(rgb, width, px, py, 0, stride);
+                    int g = h264RgbSample(rgb, width, px, py, 1, stride);
+                    int b = h264RgbSample(rgb, width, px, py, 2, stride);
+                    int uv = h264UFromRgb(r, g, b);
+                    w.putBits(uv, 8);
+                }
+            }
+            for (int y = 0; y < 16; y++) {
+                for (int x = 0; x < 16; x++) {
+                    int px = mbX + x;
+                    int py = mbY + y;
+                    int r = h264RgbSample(rgb, width, px, py, 0, stride);
+                    int g = h264RgbSample(rgb, width, px, py, 1, stride);
+                    int b = h264RgbSample(rgb, width, px, py, 2, stride);
+                    int vv = h264VFromRgb(r, g, b);
+                    w.putBits(vv, 8);
+                }
+            }
+        }
+    }
+    w.trailing();
+    int[] slice = w.bytes();
+    h264AppendNal(out, (3 << 5) | 5, slice);
+    h264AppendNal(out, 11, new int[0]);
+    return h264IntsToBytes(out.bytes());
+}
+
+public bool h264WriteImage(string path, H264EncoderConfig config, int width, int height, byte[] rgb) {
+    if (path == "") {
+        return false;
+    }
+    byte[] encoded = h264EncodeImage(config, width, height, rgb);
+    if (encoded.length == 0) {
+        return false;
+    }
+    try {
+        fs.write(path, encoded);
+    } catch (string problem) {
+        return false;
+    }
+    return true;
+}

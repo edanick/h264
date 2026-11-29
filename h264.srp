@@ -1,0 +1,18 @@
+{
+    name: "h264",
+    version: "0.1.0",
+    description: "Pure-Silver H.264/AVC decoder and still encoder (Baseline intra v1)",
+    author: "Silver",
+    copyright: "Copyright 2026 Silver",
+    type: "quicksilver",
+    entry: "src/h264.sr",
+    sources: [
+        "src/h264.sr",
+        "src/bits.sr",
+        "src/params.sr",
+        "src/decode.sr",
+        "src/encode.sr"
+    ],
+    output: "build/h264.qs",
+    imports: []
+}

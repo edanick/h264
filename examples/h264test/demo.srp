@@ -1,0 +1,15 @@
+{
+    name: "h264test",
+    version: "0.1.0",
+    description: "Proof demo for the pure-Silver H.264 codec: encode/decode roundtrip, corrupt inputs",
+    author: "Silver",
+    copyright: "Copyright 2026 Silver",
+    entry: "demo.sr",
+    sources: [
+        "demo.sr"
+    ],
+    output: "../../build/h264test.exe",
+    imports: [
+        "../../build/h264.qs"
+    ]
+}
